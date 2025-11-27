@@ -35,71 +35,66 @@ struct HomeScreen: View {
 }
 
 struct SDKScreen: View {
-    @State private var webViewManager: WebViewManager?
-    @State private var sdkClosed = false
     @Binding var showSDKScreen: Bool
     
     var body: some View {
         ZStack {
-            if sdkClosed {
-                VStack {
-                    Text("SDK Closed")
-                        .font(.headline)
-                    Button("Go Back") {
+            WebViewWrapper()
+                .ignoresSafeArea()
+            
+            VStack {
+                HStack {
+                    Button(action: {
                         showSDKScreen = false
+                    }) {
                     }
-                    .padding()
+                    Spacer()
                 }
-            } else {
-                WebViewContainer(manager: $webViewManager)
-                    .onAppear {
-                        if webViewManager == nil {
-                            webViewManager = WebViewManager()
-                            webViewManager?.onSDKClosed = {
-                                sdkClosed = true
-                            }
-                        }
-                    }
+                Spacer()
             }
         }
-        .ignoresSafeArea(edges: .bottom)
     }
 }
 
-struct WebViewContainer: UIViewRepresentable {
-    @Binding var manager: WebViewManager?
-    
-    func makeUIView(context: Context) -> WKWebView {
-        let webView = manager?.webView ?? WKWebView()
-        return webView
+struct WebViewWrapper: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        let vc = WebViewController()
+        return vc
     }
     
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
-class WebViewManager: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
-    let webView: WKWebView
-    var onSDKClosed: (() -> Void)?
+class WebViewController: UIViewController {
+    var webView: WKWebView!
     
-    override init() {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        
+        print("🔧 WebViewController viewDidLoad called")
+        
         let config = WKWebViewConfiguration()
-        
-        // Add JavaScript channel
-        config.userContentController.add(
-            FlutterBridgeHandler(),
-            name: "FlutterBridge"
-        )
-        
-        // Allow inline media playback
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
         
-        self.webView = WKWebView(frame: .zero, configuration: config)
-        
-        super.init()
-        
+        // Create webview with proper frame
+        webView = WKWebView(frame: view.bounds, configuration: config)
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.backgroundColor = .white
+        webView.isOpaque = true
+        webView.scrollView.backgroundColor = .white
+        
+        if #available(iOS 14.0, *) {
+            webView.isInspectable = true
+        }
+        
+        view.addSubview(webView)
+        
+        print("📐 WebView frame: \(webView.frame)")
+        print("📐 View bounds: \(view.bounds)")
         
         // Clear cache
         if #available(iOS 9.0, *) {
@@ -108,20 +103,136 @@ class WebViewManager: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WK
             WKWebsiteDataStore.default().removeData(ofTypes: websiteDataTypes as! Set<String>, modifiedSince: date, completionHandler: {})
         }
         
-        webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        
-        // Setup message handler
+        // Setup message handlers
         webView.configuration.userContentController.add(self, name: "FlutterBridge")
+        webView.configuration.userContentController.add(self, name: "console")
         
+        // Load URL
         if let url = URL(string: "https://auth.pully.uz") {
             let request = URLRequest(url: url)
             webView.load(request)
+            print("📡 Loading: https://auth.pully.uz")
         }
     }
     
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if webView.frame != view.bounds {
+            webView.frame = view.bounds
+            print("📐 Updated WebView frame to match bounds: \(view.bounds)")
+        }
+    }
+}
+
+extension WebViewController: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        print("📱 WebView: didStartProvisionalNavigation")
+    }
+    
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        print("📱 WebView: didCommit")
+    }
+    
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        print("Page finished loading")
+        print("✅ WebView: didFinish - Page loaded successfully!")
         injectBridge()
+    }
+    
+    private func injectBridge() {
+        let script = """
+        console.log("🎯 Bridge injection started");
+        
+        window.addEventListener('message', function(e) {
+            console.log("📨 Message received from native:", e.data);
+            window.webkit.messageHandlers.FlutterBridge.postMessage(JSON.stringify(e.data));
+        });
+        
+        // Override console methods to capture logs
+        (function() {
+            const originalLog = console.log;
+            const originalError = console.error;
+            const originalWarn = console.warn;
+            const originalInfo = console.info;
+            
+            console.log = function(...args) {
+                window.webkit.messageHandlers.console.postMessage({
+                    level: 'log',
+                    message: args.map(arg => {
+                        try {
+                            return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+                        } catch(e) {
+                            return String(arg);
+                        }
+                    }).join(' ')
+                });
+                originalLog.apply(console, args);
+            };
+            
+            console.error = function(...args) {
+                window.webkit.messageHandlers.console.postMessage({
+                    level: 'error',
+                    message: args.map(arg => {
+                        try {
+                            return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+                        } catch(e) {
+                            return String(arg);
+                        }
+                    }).join(' ')
+                });
+                originalError.apply(console, args);
+            };
+            
+            console.warn = function(...args) {
+                window.webkit.messageHandlers.console.postMessage({
+                    level: 'warn',
+                    message: args.map(arg => {
+                        try {
+                            return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+                        } catch(e) {
+                            return String(arg);
+                        }
+                    }).join(' ')
+                });
+                originalWarn.apply(console, args);
+            };
+            
+            console.info = function(...args) {
+                window.webkit.messageHandlers.console.postMessage({
+                    level: 'info',
+                    message: args.map(arg => {
+                        try {
+                            return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+                        } catch(e) {
+                            return String(arg);
+                        }
+                    }).join(' ')
+                });
+                originalInfo.apply(console, args);
+            };
+        })();
+        
+        console.log("🎯 Bridge injection completed");
+        """
+        webView.evaluateJavaScript(script) { result, error in
+            if let error = error {
+                print("❌ Error injecting bridge: \(error)")
+            } else {
+                print("✅ Bridge injected successfully")
+            }
+        }
+    }
+    
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        print("❌ WebView: didFail - \(error.localizedDescription)")
+    }
+    
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        print("❌ WebView: didFailProvisionalNavigation - \(error.localizedDescription)")
+    }
+    
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        print("⚠️ WebView: Content process terminated")
+        webView.reload()
     }
     
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -131,33 +242,37 @@ class WebViewManager: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WK
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         decisionHandler(.allow)
     }
-    
+}
+
+extension WebViewController: WKUIDelegate {
     func webView(_ webView: WKWebView, permissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        print("Permission requested for \(type.rawValue)")
         decisionHandler(.grant)
     }
-    
+}
+
+extension WebViewController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "FlutterBridge", let body = message.body as? String {
             handleMessage(body)
+        } else if message.name == "console" {
+            handleConsoleLog(message.body)
         }
     }
     
-    private func injectBridge() {
-        let script = """
-        window.addEventListener('message', function(e) {
-            window.webkit.messageHandlers.FlutterBridge.postMessage(JSON.stringify(e.data));
-        });
-        """
-        webView.evaluateJavaScript(script) { _, error in
-            if let error = error {
-                print("Error injecting bridge: \(error)")
-            }
+    private func handleConsoleLog(_ message: Any) {
+        if let logData = message as? [String: Any],
+           let level = logData["level"] as? String,
+           let logMessage = logData["message"] as? String {
+            let emoji = level == "error" ? "❌" : level == "warn" ? "⚠️" : level == "info" ? "ℹ️" : "📋"
+            print("[\(emoji) Console.\(level)] \(logMessage)")
+        } else {
+            print("[📋 Console] \(message)")
         }
     }
     
     private func handleMessage(_ messageJson: String) {
         do {
+            print("📨 Received message: \(messageJson)")
             guard let data = messageJson.data(using: .utf8),
                   let msg = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return
@@ -166,19 +281,20 @@ class WebViewManager: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WK
             if let type = msg["type"] as? String {
                 switch type {
                 case "SDK_READY":
+                    print("🚀 SDK_READY received")
                     sendInitData()
                 case "SDK_CLOSE":
-                    closeWebview()
+                    print("❌ SDK_CLOSE received")
                 case "SDK_RESULT":
                     if let payload = msg["payload"] {
-                        handleResult(payload)
+                        print("✅ SDK Result: \(payload)")
                     }
                 default:
-                    print("Unknown message type: \(type)")
+                    print("❓ Unknown message type: \(type)")
                 }
             }
         } catch {
-            print("Error parsing message: \(error)")
+            print("❌ Error parsing message: \(error)")
         }
     }
     
@@ -186,7 +302,7 @@ class WebViewManager: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WK
         let deviceId = UIDevice.current.identifierForVendor?.uuidString ?? ""
         
         let payload: [String: Any] = [
-            "paymentSystemId": "6d56a2ca-151d-4fee-9176-914d1e81c9df",
+            "paymentSystemId": "123",
             "isProd": false,
             "isResident": true,
             "isOpenbank": true,
@@ -208,27 +324,14 @@ class WebViewManager: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WK
             let script = "window.postMessage(\(jsonString), 'https://auth.pully.uz');"
             webView.evaluateJavaScript(script) { _, error in
                 if let error = error {
-                    print("Error sending init data: \(error)")
+                    print("❌ Error sending init data: \(error)")
+                } else {
+                    print("✅ Init data sent successfully")
                 }
             }
         } catch {
-            print("Error encoding init data: \(error)")
+            print("❌ Error encoding init data: \(error)")
         }
-    }
-    
-    private func handleResult(_ result: Any) {
-        print("SDK Result: \(result)")
-    }
-    
-    private func closeWebview() {
-        print("SDK Close requested")
-        onSDKClosed?()
-    }
-}
-
-class FlutterBridgeHandler: NSObject, WKScriptMessageHandler {
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        // This can be used for additional message handling if needed
     }
 }
 
